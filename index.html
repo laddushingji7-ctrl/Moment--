@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>记忆报刊亭</title>
+    <meta name="description" content="领取你的记忆种子。">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#e0f2fe">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/tone@14.8.49/build/Tone.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            font-family: 'Noto Sans SC', sans-serif; 
+            transition: background 2s ease;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none; 
+        }
+        
+        :root {
+            --bg-gradient-day: linear-gradient(180deg, #e0f2fe 0%, #f0f9ff 100%);
+            --bg-gradient-dream: linear-gradient(180deg, #e0c3fc 0%, #8ec5fc 100%);
+        }
+
+        body.mode-day { background: var(--bg-gradient-day); }
+        body.mode-dream { background: var(--bg-gradient-dream); }
+
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        
+        .ui-layer { position: absolute; width: 100%; height: 100%; z-index: 10; pointer-events: none; }
+        .interactive { pointer-events: auto; }
+
+        .glass {
+            background: rgba(255, 255, 255, 0.75);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.8);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.05);
+            transition: all 0.5s ease;
+        }
+
+        .title-font { font-family: 'ZCOOL KuaiLe', cursive; }
+
+        #mode-toggle-icon { transition: transform 0.5s ease, color 0.5s ease; }
+        .mode-dream #mode-toggle-icon { transform: rotate(180deg); color: #a78bfa; }
+        
+        /* --- 1:1 复刻地图背景风格 (纯净版 - 无波点，淡米色) --- */
+        .map-bg-replica {
+            background-color: #FFFEFA; /* 极淡的温暖米白，接近纸张的质感 */
+            /* 波点纹理已移除 */
+        }
+        
+        /* 可平移和缩放的地图图层 */
+        #map-pannable-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 200%; /* 比视口大，允许平移 */
+            height: 200%;
+            transform-origin: 0 0;
+            /* 初始位置居中 */
+            transform: translate(-25%, -25%) scale(1);
+            transition: transform 0.1s ease-out;
+            /* 确保子元素（标记点等）不响应鼠标事件，事件由父容器处理 */
+            pointer-events: none;
+        }
+        
+        /* 让标记点和路径线重新响应鼠标事件 */
+        #map-pannable-layer > * {
+            pointer-events: auto;
+        }
+
+        /* 复刻光晕色块 */
+        .halo-blob {
+            position: absolute;
+            border-radius: 50%;
+            opacity: 0.5;
+            pointer-events: none;
+            mix-blend-mode: multiply;
+        }
+        .halo-green { background: #DCFCE7; width: 180px; height: 180px; top: 15%; left: 5%; opacity: 0.6; }
+        /* 黄色光晕已移除 */
+        .halo-blue { background: #E0F2FE; width: 220px; height: 220px; bottom: 10%; right: -10%; opacity: 0.6; }
+
+        /* 虚线路径 */
+        .path-line {
+            stroke: #CBD5E1; /* 浅灰色 */
+            stroke-width: 2;
+            stroke-dasharray: 6 6; /* 虚线 */
+            fill: none;
+            stroke-linecap: round;
+        }
+
+        /* 标记点阴影 - 柔和一点 */
+        .marker-shadow {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-5px); }
+        }
+        .animate-float { animation: float 3s ease-in-out infinite; }
+    </style>
+</head>
+<body class="mode-day">
+
+    <div id="canvas-container"></div>
+
+    <div id="view-home" class="ui-layer flex flex-col justify-between p-6">
+        <!-- Header -->
+        <div class="flex justify-between items-start">
+            <div class="glass px-6 py-3 rounded-2xl interactive flex items-center space-x-3 animate-float">
+                <div id="status-icon-bg" class="w-8 h-8 bg-yellow-300 rounded-full flex items-center justify-center shadow-sm transition-colors duration-1000">
+                    <i id="status-icon" class="fas fa-sun text-orange-500 transition-all duration-1000"></i>
+                </div>
+                <div>
+                    <h1 class="text-gray-700 text-xl title-font tracking-wide">记忆报刊亭</h1>
+                    <p id="status-text" class="text-gray-500 text-xs font-medium transition-colors duration-1000">日常模式：晴朗</p>
+                </div>
+            </div>
+            <div class="flex space-x-3">
+                <button id="mode-music-toggle-btn" onmousedown="startHoldTimer(event)" onmouseup="clearHoldTimer(event)" ontouchstart="startHoldTimer(event)" ontouchend="clearHoldTimer(event)" class="interactive glass w-14 h-14 rounded-full text-gray-600 hover:bg-white transition-colors shadow-lg flex items-center justify-center group" title="单击切换模式 / 长按关闭音乐">
+                    <i id="mode-toggle-icon" class="fas fa-moon text-2xl group-hover:scale-110"></i>
+                </button>
+                <button onclick="toggleMap()" class="interactive glass w-14 h-14 rounded-full text-gray-600 hover:bg-white transition-colors shadow-lg flex items-center justify-center group" title="查看地图">
+                    <i class="fas fa-map-marked-alt text-2xl text-blue-400 group-hover:text-blue-500 transition-colors"></i>
+                </button>
+            </div>
+        </div>
+        <!-- Footer -->
+        <div class="w-full flex flex-col items-center mb-8 space-y-5 interactive">
+            <div class="w-full max-w-md relative group">
+                <input type="text" id="mood-input" placeholder="写下此刻的心情..." 
+                       class="w-full glass px-6 py-3 rounded-full outline-none text-gray-600 placeholder-gray-400 focus:ring-2 focus:ring-blue-200 focus:bg-white transition-all shadow-sm">
+                <i class="fas fa-pen absolute right-5 top-1/2 transform -translate-y-1/2 text-gray-400"></i>
+            </div>
+            <button id="generate-btn" onclick="generateNewspaper()" class="px-10 py-4 bg-white rounded-full shadow-[0_10px_25px_rgba(147,197,253,0.5)] border-2 border-blue-100 flex items-center space-x-3 hover:shadow-[0_15px_30px_rgba(147,197,253,0.7)] active:scale-95 transition-transform">
+                <div class="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center text-blue-500"><i class="fas fa-seedling text-xl"></i></div>
+                <span class="text-gray-700 font-bold text-lg title-font">生成记忆日报</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Map Modal -->
+    <div id="map-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-[2px] hidden transition-opacity duration-300" onclick="if(event.target === this) toggleMap()">
+        <div class="map-bg-replica w-11/12 max-w-sm h-[70vh] rounded-[32px] shadow-2xl flex flex-col overflow-hidden transform scale-95 opacity-0 transition-all duration-300 interactive relative" id="map-content">
+            
+            <!-- Header: 纯白背景 + 底部微边框 -->
+            <div class="px-6 py-5 bg-white flex justify-between items-center z-30 border-b border-gray-50">
+                <div class="flex items-center gap-3">
+                    <!-- 橙色指南针图标 -->
+                    <div class="w-7 h-7 bg-[#F97316] rounded-full flex items-center justify-center text-white shadow-sm">
+                        <!-- 调整角度为 15 度 -->
+                        <i class="fas fa-compass text-xs" style="transform: rotate(15deg);"></i>
+                    </div>
+                    <h3 class="text-lg text-gray-800 font-bold tracking-wide">城市漫步指南</h3>
+                </div>
+                <!-- 关闭按钮：浅灰色圆形 -->
+                <button onclick="toggleMap()" class="w-8 h-8 rounded-full bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-400 transition-colors">
+                    <i class="fas fa-times text-sm"></i>
+                </button>
+            </div>
+
+            <!-- Map Area (Pannable & Zoomable Viewport) -->
+            <div class="relative flex-1 w-full h-full overflow-hidden cursor-grab active:cursor-grabbing" id="map-container">
+                
+                <!-- 可平移缩放的图层 -->
+                <div id="map-pannable-layer">
+                    <!-- 1. 背景大色块装饰 (仅保留绿和蓝) -->
+                    <div class="halo-blob halo-green"></div>
+                    <!-- 黄色圆圈已移除 -->
+                    <div class="halo-blob halo-blue"></div>
+
+                    <!-- 2. 路径线 SVG (底层) -->
+                    <svg id="map-svg" class="absolute top-0 left-0 w-full h-full pointer-events-none z-10"></svg>
+
+                    <!-- 3. 标记点容器 (上层) -->
+                    <div id="map-markers-container" class="w-full h-full absolute top-0 left-0 z-20"></div>
+                </div>
+            </div>
+            
+            <!-- Footer: 纯白背景，步行图标 -->
+            <div class="bg-white py-5 px-6 z-30 flex items-center justify-center text-gray-400 text-xs gap-2 rounded-b-[32px]">
+                <i class="fas fa-walking text-gray-400 text-sm"></i> 
+                <span id="distance-hint" class="font-medium text-gray-400">距离下一个记忆点还有 800 米</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="fixed top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 glass px-8 py-6 rounded-3xl shadow-xl opacity-0 pointer-events-none transition-all duration-500 scale-90 z-50 flex flex-col items-center text-center">
+        <div class="w-12 h-12 bg-green-100 text-green-500 rounded-full flex items-center justify-center mb-3 animate-bounce"><i id="toast-icon" class="fas fa-check"></i></div>
+        <h3 id="toast-title" class="text-xl font-bold text-gray-700 mb-1 title-font">通知</h3>
+        <p id="toast-msg" class="text-gray-400 text-sm">消息内容</p>
+    </div>
+
+    <!-- Libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.7.1/gsap.min.js"></script>
+
+    <script>
+        // --- Core Game Variables ---
+        let newspaper = null; 
+        let screenCanvas, screenCtx, screenTexture, cloudOffset = 0; 
+        let isDreamMode = false; 
+        let isMusicInit = false;
+        let daySynth, dreamSynth, dreamPad;
+        let holdTimer = null;
+        let isLongPress = false;
+        const HOLD_DURATION = 500; 
+        let plantMat;
+        let floatingClouds = []; 
+        let cloudTexture = null; 
+
+        // --- Map Data (Extended for panning) ---
+        // 调整了坐标，确保所有点位在初始视图 (25%-75%) 范围内
+        const memoryCheckpoints = [
+            { id: 1, name: "公园角落", icon: "fa-tree", iconColor: "text-green-500", borderColor: "border-green-400", x: 40, y: 40 },
+            { id: 2, name: "老街咖啡", icon: "fa-coffee", iconColor: "text-[#F97316]", borderColor: "border-[#F97316]", x: 60, y: 60 },
+            // 修正图标为 fa-anchor (锚) 以确保显示，调整坐标至可见区域 (20% -> 28%)
+            { id: 3, name: "海边灯塔", icon: "fa-anchor", iconColor: "text-blue-500", borderColor: "border-blue-400", x: 28, y: 70 },
+            // 调整坐标至可见区域 (80% -> 72%)
+            { id: 4, name: "山顶凉亭", icon: "fa-mountain", iconColor: "text-purple-500", borderColor: "border-purple-400", x: 72, y: 30 }
+        ];
+
+        // 用户位置 ("此处")
+        let userPos = { x: 50, y: 50 };
+
+        // --- Map Pan/Zoom Variables ---
+        let mapScale = 1;
+        let mapTranslateX = -25; // 初始居中 (因为 layer 是 200% 宽)
+        let mapTranslateY = -25; // 初始居中 (因为 layer 是 200% 高)
+        let isPanning = false;
+        let startPanX, startPanY;
+
+        function updateMapTransform() {
+            const layer = document.getElementById('map-pannable-layer');
+            // 限制平移范围，防止移出边界太远
+            // mapTranslateX = Math.max(-50, Math.min(0, mapTranslateX));
+            // mapTranslateY = Math.max(-50, Math.min(0, mapTranslateY));
+            
+            // 限制缩放范围
+            mapScale = Math.max(0.8, Math.min(2.5, mapScale));
+
+            layer.style.transform = `translate(${mapTranslateX}%, ${mapTranslateY}%) scale(${mapScale})`;
+        }
+
+        function initMapInteractions() {
+            const mapContainer = document.getElementById('map-container');
+            
+            // 鼠标/触摸开始
+            const onPointerDown = (e) => {
+                isPanning = true;
+                startPanX = e.clientX || e.touches[0].clientX;
+                startPanY = e.clientY || e.touches[0].clientY;
+                mapContainer.style.cursor = 'grabbing';
+            };
+
+            // 鼠标/触摸移动
+            const onPointerMove = (e) => {
+                if (!isPanning) return;
+                e.preventDefault();
+                const clientX = e.clientX || e.touches[0].clientX;
+                const clientY = e.clientY || e.touches[0].clientY;
+                
+                const dx = clientX - startPanX;
+                const dy = clientY - startPanY;
+                
+                // 将像素移动转换为百分比移动
+                const containerRect = mapContainer.getBoundingClientRect();
+                const percentX = (dx / containerRect.width) * 100 / mapScale;
+                const percentY = (dy / containerRect.height) * 100 / mapScale;
+
+                mapTranslateX += percentX;
+                mapTranslateY += percentY;
+
+                startPanX = clientX;
+                startPanY = clientY;
+                updateMapTransform();
+            };
+
+            // 鼠标/触摸结束
+            const onPointerUp = () => {
+                isPanning = false;
+                mapContainer.style.cursor = 'grab';
+            };
+
+            // 滚轮缩放
+            const onWheel = (e) => {
+                e.preventDefault();
+                const zoomFactor = 0.1;
+                const delta = -Math.sign(e.deltaY); // 向上滚是放大
+                
+                // 简单的中心缩放
+                mapScale += delta * zoomFactor;
+                updateMapTransform();
+            };
+
+            mapContainer.addEventListener('mousedown', onPointerDown);
+            mapContainer.addEventListener('mousemove', onPointerMove);
+            mapContainer.addEventListener('mouseup', onPointerUp);
+            mapContainer.addEventListener('mouseleave', onPointerUp);
+
+            mapContainer.addEventListener('touchstart', onPointerDown);
+            mapContainer.addEventListener('touchmove', onPointerMove);
+            mapContainer.addEventListener('touchend', onPointerUp);
+            mapContainer.addEventListener('touchcancel', onPointerUp);
+
+            mapContainer.addEventListener('wheel', onWheel);
+        }
+
+        function renderMap() {
+            const container = document.getElementById('map-markers-container');
+            const svg = document.getElementById('map-svg');
+            container.innerHTML = '';
+            
+            // 1. 绘制路径线 (SVG)
+            // 简单起见，按 id 顺序连接所有点和用户
+            const allPoints = [
+                ...memoryCheckpoints.slice(0, 1),
+                { x: userPos.x, y: userPos.y, isUser: true },
+                ...memoryCheckpoints.slice(1)
+            ].sort((a, b) => a.x - b.x); // 简单按X排序连接
+
+            
+            let pathD = "";
+            // 使用 pannable-layer 的尺寸
+            const w = container.clientWidth;
+            const h = container.clientHeight;
+            
+            const pointsPx = allPoints.map(p => ({ x: p.x * w / 100, y: p.y * h / 100 }));
+            
+            if (pointsPx.length > 1) {
+                pathD = `M ${pointsPx[0].x} ${pointsPx[0].y}`;
+                for (let i = 1; i < pointsPx.length; i++) {
+                    // 使用二次贝塞尔曲线连接，控制点在两点中点并稍微偏移
+                    const p0 = pointsPx[i-1];
+                    const p1 = pointsPx[i];
+                    const cpX = (p0.x + p1.x) / 2 + (i % 2 === 0 ? 30 : -30);
+                    const cpY = (p0.y + p1.y) / 2 + (i % 2 !== 0 ? 30 : -30);
+                    pathD += ` Q ${cpX} ${cpY} ${p1.x} ${p1.y}`;
+                }
+            }
+
+            svg.innerHTML = `<path d="${pathD}" class="path-line" />`;
+
+            // 2. 绘制普通存档点 (样式复刻)
+            memoryCheckpoints.forEach(point => {
+                const el = document.createElement('div');
+                el.className = 'absolute flex flex-col items-center z-20 transform -translate-x-1/2 -translate-y-1/2 cursor-pointer transition-transform hover:scale-105';
+                el.style.left = point.x + '%';
+                el.style.top = point.y + '%';
+                
+                el.onclick = (e) => {
+                    e.stopPropagation(); // 防止触发地图点击
+                    showToast("导航开启", `前往 ${point.name}`);
+                };
+
+                // 复刻：白色圆形底 + 彩色边框 + 彩色图标，下方白色胶囊标签
+                el.innerHTML = `
+                    <div class="w-12 h-12 bg-white rounded-full flex items-center justify-center marker-shadow z-10 mb-1.5 border-2 ${point.borderColor}">
+                        <i class="fas ${point.icon} ${point.iconColor} text-lg"></i>
+                    </div>
+                    <div class="bg-white px-3 py-1.5 rounded-lg shadow-sm flex items-center justify-center min-w-[80px] whitespace-nowrap">
+                        <span class="text-xs text-gray-700 font-bold tracking-wide">${point.name}</span>
+                    </div>
+                `;
+                container.appendChild(el);
+            });
+
+            // 3. 绘制用户位置 ("此处") - 1:1 复刻蓝色样式
+            const userEl = document.createElement('div');
+            userEl.className = 'absolute z-30 flex flex-col items-center transform -translate-x-1/2 -translate-y-1/2';
+            userEl.style.left = userPos.x + '%';
+            userEl.style.top = userPos.y + '%';
+            
+            // 复刻：实心蓝圆 + 白色Home图标，下方浅蓝底深蓝字标签
+            userEl.innerHTML = `
+                <div class="w-14 h-14 bg-[#3B82F6] rounded-full flex items-center justify-center shadow-lg z-20 mb-1.5 border-[3px] border-white animate-bounce">
+                    <i class="fas fa-home text-white text-xl"></i>
+                </div>
+                <div class="bg-[#EFF6FF] px-4 py-1.5 rounded-lg shadow-sm border border-blue-100 flex items-center justify-center min-w-[60px]">
+                    <span class="text-xs text-[#1D4ED8] font-bold tracking-wide">此处</span>
+                </div>
+            `;
+            container.appendChild(userEl);
+        }
+
+        function simulateMovement() {
+            // 稍微移动模拟定位浮动
+            userPos.x = 50 + (Math.random() - 0.5) * 3;
+            userPos.y = 50 + (Math.random() - 0.5) * 3;
+            // 需要等待 pannable-layer 渲染完成才有尺寸
+            setTimeout(renderMap, 50);
+        }
+
+        // --- Cloud Logic (Slow & Steady) ---
+        function drawSingleCloudShape(ctx, x, y, scale) {
+            ctx.beginPath();
+            ctx.arc(x, y, 30 * scale, 0, Math.PI * 2);
+            ctx.arc(x + 25 * scale, y - 10 * scale, 35 * scale, 0, Math.PI * 2);
+            ctx.arc(x + 50 * scale, y, 30 * scale, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        function getCloudTexture() {
+            if (cloudTexture) return cloudTexture;
+            const canvas = document.createElement('canvas');
+            canvas.width = 128; canvas.height = 64; 
+            const context = canvas.getContext('2d');
+            context.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            drawSingleCloudShape(context, 30, 35, 0.8); 
+            cloudTexture = new THREE.CanvasTexture(canvas);
+            return cloudTexture;
+        }
+
+        function spawn3DCloud(yRatio) {
+            if (!isDreamMode) return;
+            const material = new THREE.SpriteMaterial({ map: getCloudTexture(), transparent: true, opacity: 0.8, color: 0xffffff });
+            const cloud = new THREE.Sprite(material);
+            const startY = 2.1 + (0.5 - yRatio) * 1.2; 
+            cloud.position.set(0.65, startY, 0.8); 
+            cloud.scale.set(0.8, 0.4, 1); 
+            scene.add(cloud);
+            // 保持慢速
+            floatingClouds.push({ mesh: cloud, speedX: 0.002, speedZ: 0.001, life: 1.0 });
+        }
+
+        function update3DClouds() {
+            for (let i = floatingClouds.length - 1; i >= 0; i--) {
+                const cloudData = floatingClouds[i];
+                const cloud = cloudData.mesh;
+                cloud.position.x += cloudData.speedX;
+                cloud.position.z -= cloudData.speedZ; 
+                cloud.position.y += Math.sin(Date.now() * 0.001 + i) * 0.001; 
+                cloud.scale.multiplyScalar(1.0005); 
+                cloudData.life -= 0.0011;
+                if (cloudData.life < 0.2) cloud.material.opacity = cloudData.life * 4;
+                if (cloudData.life <= 0 || cloud.position.z > 4) {
+                    scene.remove(cloud);
+                    cloud.material.dispose();
+                    floatingClouds.splice(i, 1);
+                }
+            }
+        }
+
+        // --- 2D Screen Clouds ---
+        let clouds2D = [ { x: 50, y: 0.5, scale: 1.0 }, { x: 300, y: 0.7, scale: 0.7 }, { x: -200, y: 0.4, scale: 1.0 } ];
+        function drawScreenClouds(ctx, canvas, speed) {
+            const w = canvas.width; const h = canvas.height;
+            const grd = ctx.createLinearGradient(0, 0, 0, h);
+            if (isDreamMode) { grd.addColorStop(0, "#a78bfa"); grd.addColorStop(1, "#c4b5fd"); } 
+            else { grd.addColorStop(0, "#60a5fa"); grd.addColorStop(1, "#eff6ff"); }
+            ctx.fillStyle = grd; ctx.fillRect(0, 0, w, h);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+            clouds2D.forEach(cloud => {
+                cloud.x += speed;
+                drawSingleCloudShape(ctx, cloud.x, cloud.y * h, cloud.scale);
+                if (cloud.x > w + 60) {
+                    if (isDreamMode) spawn3DCloud(cloud.y);
+                    cloud.x = -100; cloud.y = 0.3 + Math.random() * 0.4; 
+                }
+            });
+        }
+
+        // --- Audio System ---
+        function initAudioContext() {
+            if (isMusicInit) return;
+            
+            Tone.Destination.volume.value = -10; 
+            Tone.start();
+
+            daySynth = new Tone.PolySynth(Tone.Synth, {
+                oscillator: { type: "triangle" },
+                envelope: { attack: 0.01, decay: 0.3, sustain: 0.1, release: 1.5 },
+                volume: -10
+            }).toDestination();
+            const dayReverb = new Tone.Reverb({ decay: 3, wet: 0.4 }).toDestination();
+            daySynth.connect(dayReverb);
+
+            dreamPad = new Tone.PolySynth(Tone.Synth, {
+                oscillator: { type: "sine" },
+                envelope: { attack: 2, decay: 1, sustain: 0.8, release: 4 },
+                volume: -12
+            }).toDestination();
+
+            dreamSynth = new Tone.PolySynth(Tone.Synth, {
+                oscillator: { type: "sine" },
+                envelope: { attack: 0.01, decay: 1, sustain: 0.1, release: 3 },
+                volume: -8 
+            }).toDestination();
+
+            const dreamReverb = new Tone.Reverb({ decay: 10, wet: 0.6 }).toDestination();
+            const dreamChorus = new Tone.Chorus(2, 2.5, 0.5).toDestination().start();
+            
+            dreamPad.chain(dreamChorus, dreamReverb);
+            dreamSynth.connect(dreamReverb);
+
+            isMusicInit = true;
+            Tone.Destination.mute = true;
+        }
+
+        function startMusicForMode(mode) {
+            if (!isMusicInit) initAudioContext();
+            if (Tone.Destination.mute && Tone.Transport.state === 'started') Tone.Destination.mute = false;
+            Tone.Transport.cancel();
+
+            if (mode === 'day') {
+                const notes = ["C4", "E4", "G4", "A4", "C5", "E5", "G5"];
+                Tone.Transport.bpm.value = 80; 
+                const pattern = new Tone.Pattern((time, note) => {
+                    daySynth.triggerAttackRelease(note, "8n", time, 0.5 + Math.random()*0.5);
+                }, notes, "upDown"); 
+                pattern.interval = "4n";
+                pattern.start(0);
+            } else {
+                const padNotes = ["C3", "G3", "B3", "E4"];
+                const chimeNotes = ["G5", "B5", "D6", "E6", "G6"];
+                Tone.Transport.bpm.value = 40; 
+                new Tone.Loop(time => { dreamPad.triggerAttackRelease(padNotes, "4m", time); }, "4m").start(0);
+                new Tone.Loop(time => {
+                    if (Math.random() > 0.6) { 
+                        const note = chimeNotes[Math.floor(Math.random() * chimeNotes.length)];
+                        dreamSynth.triggerAttackRelease(note, "2n", time + Math.random());
+                    }
+                }, "2n").start(0);
+            }
+            Tone.Transport.start();
+        }
+
+        function toggleMusicMute() {
+            if (!isMusicInit) initAudioContext();
+            if (Tone.Destination.mute) {
+                Tone.Destination.mute = false;
+                startMusicForMode(isDreamMode ? 'dream' : 'day');
+                showToast("音乐开启", "声音已恢复 🎵", "fa-volume-up");
+            } else {
+                Tone.Destination.mute = true;
+                showToast("音乐关闭", "已静音 🔇", "fa-volume-mute");
+            }
+        }
+
+        function startHoldTimer(event) { if (event.cancelable) event.preventDefault(); isLongPress = false; holdTimer = setTimeout(() => { isLongPress = true; toggleMusicMute(); }, HOLD_DURATION); }
+        function clearHoldTimer(event) { clearTimeout(holdTimer); if (!isLongPress) { toggleDreamMode(); } isLongPress = false; }
+
+        function toggleDreamMode() {
+            isDreamMode = !isDreamMode;
+            document.body.className = isDreamMode ? 'mode-dream' : 'mode-day';
+            const statusIcon = document.getElementById('status-icon');
+            const statusBg = document.getElementById('status-icon-bg');
+            const statusText = document.getElementById('status-text');
+            const toggleIcon = document.getElementById('mode-toggle-icon');
+
+            if (isDreamMode) {
+                statusIcon.className = "fas fa-moon text-indigo-500 transition-all duration-1000";
+                statusBg.className = "w-8 h-8 bg-indigo-100 rounded-full flex items-center justify-center shadow-sm transition-colors duration-1000";
+                statusText.innerText = "梦境模式：静谧";
+                toggleIcon.className = "fas fa-sun text-2xl group-hover:scale-110";
+                gsap.to(matRoof.color, { r: 0.65, g: 0.54, b: 0.98, duration: 1 }); 
+                gsap.to(scene.fog.color, { r: 0.55, g: 0.77, b: 0.99, duration: 1 });
+                if(plantMat) gsap.to(plantMat.color, { r: 0.85, g: 0.7, b: 1.0, duration: 1.5 }); 
+                startMusicForMode('dream');
+            } else {
+                statusIcon.className = "fas fa-sun text-orange-500 transition-all duration-1000";
+                statusBg.className = "w-8 h-8 bg-yellow-300 rounded-full flex items-center justify-center shadow-sm transition-colors duration-1000";
+                statusText.innerText = "日常模式：晴朗";
+                toggleIcon.className = "fas fa-moon text-2xl group-hover:scale-110";
+                gsap.to(matRoof.color, { r: 0.5, g: 0.78, b: 0.83, duration: 1 });
+                gsap.to(scene.fog.color, { r: 0.94, g: 0.98, b: 1.0, duration: 1 });
+                if(plantMat) gsap.to(plantMat.color, { r: 0.29, g: 0.87, b: 0.5, duration: 1.5 });
+                startMusicForMode('day');
+                floatingClouds.forEach(c => { scene.remove(c.mesh); c.mesh.material.dispose(); });
+                floatingClouds = [];
+            }
+        }
+
+        document.addEventListener('click', () => { if (!isMusicInit) { initAudioContext(); Tone.Destination.mute = false; startMusicForMode('day'); showToast("记忆启动", "音乐已播放", "fa-music"); } }, { once: true });
+        
+        function toggleMap() { 
+            const modal = document.getElementById('map-modal'); 
+            const content = document.getElementById('map-content'); 
+            if (modal.classList.contains('hidden')) { 
+                modal.classList.remove('hidden'); 
+                
+                // 初始化地图交互和位置
+                initMapInteractions();
+                simulateMovement(); 
+
+                setTimeout(() => { 
+                    content.classList.remove('scale-95', 'opacity-0'); 
+                    content.classList.add('scale-100', 'opacity-100'); 
+                }, 10); 
+            } else { 
+                content.classList.remove('scale-100', 'opacity-100'); 
+                content.classList.add('scale-95', 'opacity-0'); 
+                setTimeout(() => modal.classList.add('hidden'), 300); 
+            } 
+        }
+        
+        function showToast(title, msg, iconClass = 'fa-check') { const toast = document.getElementById('toast'); document.getElementById('toast-title').innerText = title; document.getElementById('toast-msg').innerText = msg; document.getElementById('toast-icon').className = `fas ${iconClass}`; toast.style.opacity = 1; toast.style.transform = "translate(-50%, -50%) scale(1)"; setTimeout(() => { toast.style.opacity = 0; toast.style.transform = "translate(-50%, -50%) scale(0.9)"; }, 2000); }
+
+        const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0xf0f9ff, 0.015); 
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000); camera.position.set(4, 2.5, 6);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); renderer.setSize(window.innerWidth, window.innerHeight); renderer.shadowMap.enabled = true; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.1; document.getElementById('canvas-container').appendChild(renderer.domElement);
+        const controls = new THREE.OrbitControls(camera, renderer.domElement); controls.enableDamping = true; controls.dampingFactor = 0.05; controls.maxPolarAngle = Math.PI / 2 - 0.02; controls.minDistance = 3; controls.maxDistance = 12;
+        const ambientLight = new THREE.HemisphereLight(0xffffff, 0xffecd2, 0.8); scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1.2); dirLight.position.set(5, 10, 5); dirLight.castShadow = true; dirLight.shadow.mapSize.width = 2048; dirLight.shadow.mapSize.height = 2048; scene.add(dirLight);
+        const fillLight = new THREE.PointLight(0xe6f7ff, 0.5); fillLight.position.set(-5, 2, -5); scene.add(fillLight);
+        const kioskGroup = new THREE.Group(); scene.add(kioskGroup);
+        const matBody = new THREE.MeshStandardMaterial({ color: 0xfff8e7, roughness: 0.6 });
+        const matRoof = new THREE.MeshStandardMaterial({ color: 0x81c7d4, roughness: 0.5 }); 
+        const matWood = new THREE.MeshStandardMaterial({ color: 0xd4a373, roughness: 0.9 });
+        const matDark = new THREE.MeshStandardMaterial({ color: 0x4a5568 });
+        const body = new THREE.Mesh(new THREE.BoxGeometry(2, 3.5, 1.5), matBody); body.position.y = 1.75; body.castShadow = true; body.receiveShadow = true; kioskGroup.add(body);
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(1.6, 0.8, 4), matRoof); roof.position.y = 3.9; roof.rotation.y = Math.PI/4; kioskGroup.add(roof);
+        const roofBase = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.1, 1.7), matRoof); roofBase.position.y = 3.55; kioskGroup.add(roofBase);
+        const rackGroup = new THREE.Group(); rackGroup.position.set(-1.1, 2, 0.4); kioskGroup.add(rackGroup);
+        for(let i=0; i<3; i++) { const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.05, 0.8), matWood); shelf.position.y = i * 0.5 - 0.5; shelf.rotation.z = 0.2; rackGroup.add(shelf); const bookColor = new THREE.Color().setHSL(i * 0.3, 0.7, 0.8); const book = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.02, 0.6), new THREE.MeshStandardMaterial({color: bookColor})); book.position.y = i * 0.5 - 0.45; book.rotation.z = 0.2; rackGroup.add(book); }
+        const slot = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.15, 0.1), matDark); slot.position.set(0, 0.8, 0.76); kioskGroup.add(slot);
+        function createSignTexture(text) { const c = document.createElement('canvas'); c.width = 512; c.height = 128; const x = c.getContext('2d'); x.fillStyle = '#fdba74'; x.fillRect(0,0,512,128); x.fillStyle = '#ffffff'; x.font = 'bold 60px "ZCOOL KuaiLe", sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 256, 64); return new THREE.CanvasTexture(c); }
+        const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.4), new THREE.MeshBasicMaterial({map: createSignTexture("记 忆 小 站"), transparent: true})); signMesh.position.set(0, 3.2, 0.76); kioskGroup.add(signMesh);
+        const potGeo = new THREE.CylinderGeometry(0.2, 0.15, 0.3, 16); const potMat = new THREE.MeshStandardMaterial({ color: 0xd97706 }); const pot = new THREE.Mesh(potGeo, potMat); pot.position.set(1.3, 0.15, 0.8); pot.castShadow = true; kioskGroup.add(pot);
+        const plantGeo = new THREE.DodecahedronGeometry(0.25); plantMat = new THREE.MeshStandardMaterial({ color: 0x4ade80 }); const plant = new THREE.Mesh(plantGeo, plantMat); plant.position.set(1.3, 0.4, 0.8); plant.castShadow = true; kioskGroup.add(plant);
+        screenCanvas = document.createElement('canvas'); screenCanvas.width = 256; screenCanvas.height = 256; screenCtx = screenCanvas.getContext('2d'); screenTexture = new THREE.CanvasTexture(screenCanvas);
+        const recess = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 0.1), new THREE.MeshStandardMaterial({color: 0xffffff})); recess.position.set(0, 2.1, 0.72); kioskGroup.add(recess);
+        const screenGeo = new THREE.PlaneGeometry(1.4, 1.4); const screenMat = new THREE.MeshBasicMaterial({ map: screenTexture }); const screenMesh = new THREE.Mesh(screenGeo, screenMat); screenMesh.position.set(0, 2.1, 0.78); kioskGroup.add(screenMesh);
+        const shadowGeo = new THREE.CircleGeometry(2.5, 32); const shadowMat = new THREE.MeshBasicMaterial({ color: 0x88aacc, opacity: 0.2, transparent: true }); const shadow = new THREE.Mesh(shadowGeo, shadowMat); shadow.rotation.x = -Math.PI / 2; shadow.position.y = 0.02; scene.add(shadow);
+        
+        function createNewspaperTexture(text) { const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512; const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fdfbf7'; ctx.fillRect(0, 0, 512, 512); ctx.fillStyle = '#dbeafe'; ctx.fillRect(20, 20, 472, 80); ctx.fillStyle = '#3b82f6'; ctx.font = 'bold 40px "ZCOOL KuaiLe", sans-serif'; ctx.textAlign = 'center'; ctx.fillText("记忆日报", 256, 75); ctx.fillStyle = '#dcfce7'; ctx.fillRect(20, 120, 472, 200); ctx.fillStyle = '#fcd34d'; ctx.beginPath(); ctx.arc(256, 220, 50, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#4b5563'; ctx.textAlign = 'center'; let displayContent = text || "领取你的"; if (text) { ctx.font = '24px "Noto Sans SC", sans-serif'; ctx.fillText(displayContent, 256, 380); } else { ctx.font = 'bold 48px "ZCOOL KuaiLe", sans-serif'; ctx.fillText("领取你的", 256, 380); ctx.fillStyle = '#f59e0b'; ctx.fillText("记忆种子", 256, 440); } return new THREE.CanvasTexture(canvas); }
+        function animateNewspaper() { if (newspaper) { scene.remove(newspaper); newspaper.geometry.dispose(); newspaper = null; } const input = document.getElementById('mood-input'); const mood = input.value.trim(); const textToPrint = mood || "领取你的记忆种子"; const paperGeo = new THREE.PlaneGeometry(0.6, 0.8); const paperMat = new THREE.MeshBasicMaterial({ map: createNewspaperTexture(textToPrint), side: THREE.DoubleSide }); newspaper = new THREE.Mesh(paperGeo, paperMat); newspaper.position.set(0, 0.8, 0.75); newspaper.scale.set(0.1, 0.1, 0.1); newspaper.rotation.set(0,0,0); scene.add(newspaper); showToast("正在打印...", "记忆正在萌芽", "fa-print"); const tl = gsap.timeline({ onComplete: () => { document.getElementById('generate-btn').disabled = false; showToast("记忆已送达", "请查收你的日报", "fa-check"); if(mood) input.value = ""; } }); tl.to(newspaper.position, { z: 1.1, duration: 0.8, ease: "back.out(1.7)" }).to(newspaper.scale, { x: 1, y: 1, z: 1, duration: 0.6 }, "<").to(newspaper.position, { y: 1.3, duration: 1.5, ease: "power1.inOut" }).to(newspaper.rotation, { x: -0.4, z: 0.05, duration: 1.5 }, "<"); }
+        function generateNewspaper() { document.getElementById('generate-btn').disabled = true; animateNewspaper(); }
+        window.generateNewspaper = generateNewspaper;
+        
+        function animate() {
+            requestAnimationFrame(animate); controls.update();
+            kioskGroup.position.y = Math.sin(Date.now() * 0.001) * 0.03; kioskGroup.rotation.y = Math.sin(Date.now() * 0.0005) * 0.02;
+            if(newspaper && newspaper.position.y > 1.0) { newspaper.position.y = 1.3 + Math.sin(Date.now() * 0.002) * 0.05; }
+            cloudOffset += 0.1; drawScreenClouds(screenCtx, screenCanvas, 0.1); screenTexture.needsUpdate = true;
+            update3DClouds();
+            renderer.render(scene, camera);
+        }
+        window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+        animate();
+        
+        window.startHoldTimer = startHoldTimer;
+        window.clearHoldTimer = clearHoldTimer;
+    </script>
+</body>
+</html>
